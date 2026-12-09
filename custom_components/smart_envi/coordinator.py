@@ -3,20 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.util import dt as dt_util
 
 from .api import EnviApiClient, EnviApiError, EnviAuthenticationError, EnviDeviceError
 from .const import DOMAIN, SCAN_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
-
-# Schedules change rarely, so fetch them less often than device state.
-SCHEDULE_REFRESH_INTERVAL = timedelta(minutes=10)
-
 
 class EnviDataUpdateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching Envi device data."""
@@ -47,7 +42,6 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
         self.device_data: dict[str, dict] = {}
         self.device_ids: list[str] = []
         self.schedules: dict[int, dict] = {}
-        self._schedules_fetched_at: datetime | None = None
 
     async def _async_update_data(self) -> dict[str, dict]:
         """Fetch data from Envi API.
@@ -114,6 +108,8 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
                             device_id,
                         )
                 else:
+                    # Log only fresh cloud status observations, never cached fallbacks.
+                    self._log_cloud_status(device_id, result)
                     device_data[device_id] = result
                     successful_updates += 1
             
@@ -129,8 +125,6 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
 
             # Store the data
             self.device_data = device_data
-
-            await self._async_refresh_schedules()
 
             # Only fail if we have no data at all (not even cached)
             if not device_data:
@@ -172,6 +166,7 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
                 _LOGGER.warning("Invalid data received for device %s", device_id_str)
                 return None
             
+            self._log_cloud_status(device_id_str, data)
             self.device_data[device_id_str] = data
             # Notify listeners that this device's data changed
             self.async_update_listeners()
@@ -229,23 +224,40 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.warning("Unexpected error fetching device %s: %s", device_id_str, err, exc_info=True)
             raise
 
-    async def _async_refresh_schedules(self) -> None:
-        """Refresh the schedule list if it is stale. Failures keep the old list."""
-        now = dt_util.utcnow()
-        if (
-            self._schedules_fetched_at is not None
-            and now - self._schedules_fetched_at < SCHEDULE_REFRESH_INTERVAL
-        ):
+    def _log_cloud_status(self, device_id: str, data: dict) -> None:
+        """Log first observed cloud status and transitions without poll-time noise."""
+        status = data.get("device_status")
+        if status not in (0, 1):
             return
-        try:
-            schedules = await self.client.get_schedule_list()
-        except EnviApiError as err:
-            _LOGGER.warning("Could not refresh schedules, keeping previous list: %s", err)
+
+        previous = self.device_data.get(str(device_id))
+        previous_status = previous.get("device_status") if previous else None
+        if previous_status == status:
             return
-        self.schedules = {
-            s["id"]: s for s in schedules if isinstance(s, dict) and s.get("id") is not None
-        }
-        self._schedules_fetched_at = now
+
+        name = data.get("name") or data.get("serial_no") or str(device_id)
+        last_response = data.get("device_status_res_at") or "unknown"
+        current_label = "online" if status == 1 else "offline"
+        level = logging.INFO if status == 1 else logging.WARNING
+
+        if previous_status in (0, 1):
+            previous_label = "online" if previous_status == 1 else "offline"
+            _LOGGER.log(
+                level,
+                "Envi heater %s cloud status changed: %s -> %s; last device response: %s",
+                name,
+                previous_label,
+                current_label,
+                last_response,
+            )
+        else:
+            _LOGGER.log(
+                level,
+                "Envi heater %s initial cloud status: %s; last device response: %s",
+                name,
+                current_label,
+                last_response,
+            )
 
     def get_device_schedule(self, device_id: str) -> dict | None:
         """Return the full schedule assigned to a device, if any."""
