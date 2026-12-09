@@ -6,6 +6,10 @@
 
 A comprehensive Home Assistant integration for Envi Smart Heaters with enhanced reliability, error handling, and advanced features.
 
+> **AGP fork (3.0.1-agp1):** The coordinator does **not automatically call** the Envi cloud `schedule/list` endpoint. Heater discovery, status polling, and Home Assistant climate controls are unchanged. If you use Home Assistant automations for scheduling, they continue to work. Envi-cloud schedule calendar data is intentionally not populated; opening the integration's **View schedules** options screen still makes an explicit schedule API request. The `get_schedule` service may return no schedule because automatic schedule data is not loaded. Cloud online/offline statuses are logged at first observation and on transitions only.
+
+**Installation:** Back up Home Assistant and its `/config/custom_components/smart_envi` directory. Install this fork's files **over the existing `smart_envi` directory** and restart Home Assistant; do not add a second config entry or change the integration domain. HACS may continue to track the original upstream repository unless you explicitly switch its repository source. Do not enable two installed copies of the same `smart_envi` integration.
+
 ![Envi eHeat integration preview](example.png)
 
 ## Features
