@@ -4,6 +4,8 @@
 
 A comprehensive Home Assistant integration for Envi Smart Heaters (manufactured by [EHEAT, Inc.](https://www.eheat.com/)) with enhanced reliability, error handling, and advanced features.
 
+**AGP fork 3.0.1-agp1:** Automatic Envi cloud schedule listing is disabled. Home Assistant automations controlling climate entities are unaffected. The Envi schedule calendar will have no imported cloud events. Explicitly opening **View schedules** in integration options can still call the cloud schedule API. Cloud heater online/offline transitions are logged without repeating unchanged statuses. The `smart_envi` domain and entity keys are unchanged.
+
 ## 🚀 Features
 
 ### Key Features
