@@ -1,11 +1,13 @@
 {
   "domain": "smart_envi",
   "name": "Envi Smart Heater",
-  "codeowners": ["@raeapps"],
+  "codeowners": [
+    "@raeapps"
+  ],
   "config_flow": true,
-  "documentation": "https://github.com/raeapps/smart_envi/blob/main/HELP.md",
+  "documentation": "https://github.com/rgerrans/smart_envi",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/raeapps/smart_envi/issues",
+  "issue_tracker": "https://github.com/rgerrans/smart_envi/issues",
   "requirements": [],
-  "version": "3.0.0"
+  "version": "3.0.1-agp1"
 }
