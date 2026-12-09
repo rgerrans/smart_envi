@@ -144,3 +144,39 @@ async def test_schedules_never_fetched_by_automatic_polling(
     await coordinator.async_refresh()
     await coordinator.async_refresh()
     mock_client.get_schedule_list.assert_not_awaited()
+
+async def test_cloud_status_transition_logging(
+    hass: HomeAssistant, mock_client: AsyncMock, config_entry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only actual fresh cloud-status changes generate a transition log."""
+    import logging
+
+    await _setup(hass, config_entry)
+    coordinator = hass.data[DOMAIN][f"{DOMAIN}_coordinator_{config_entry.entry_id}"]
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="custom_components.smart_envi.coordinator"):
+        mock_client.get_device_state.return_value = {
+            **DEVICE_STATE,
+            "device_status": 0,
+            "device_status_res_at": "2026-12-01T06:23:54.400Z",
+        }
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        offline_lines = [
+            r.message for r in caplog.records
+            if "cloud status changed" in r.message
+        ]
+        assert len(offline_lines) == 1
+        assert "online -> offline" in offline_lines[0]
+        assert "2026-12-01T06:23:54.400Z" in offline_lines[0]
+
+        mock_client.get_device_state.return_value = {**DEVICE_STATE, "device_status": 1}
+        await coordinator.async_refresh()
+        recovery_lines = [
+            r.message for r in caplog.records
+            if "cloud status changed" in r.message and "offline -> online" in r.message
+        ]
+        assert len(recovery_lines) == 1
+
+    mock_client.get_schedule_list.assert_not_awaited()
+
