@@ -5,7 +5,7 @@ from collections.abc import Generator
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.smart_envi.const import DOMAIN
 
@@ -72,12 +72,6 @@ SCHEDULE = {
         },
     ],
 }
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Allow Home Assistant to load custom_components/smart_envi."""
-    return
 
 
 @pytest.fixture

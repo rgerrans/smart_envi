@@ -121,45 +121,62 @@ async def test_next_schedule_change_empty_when_schedule_inactive(
     assert state.state == "unknown"
 
 
-async def test_schedule_calendar(
+async def test_schedule_calendar_has_no_cloud_events_without_polling(
     hass: HomeAssistant, mock_client: AsyncMock, config_entry, freezer
 ) -> None:
-    """The calendar shows the period in progress and lists the week's events."""
-    freezer.move_to("2026-10-12T12:00:00-04:00")  # Monday noon in Toronto
+    """The optional Envi cloud calendar is empty when schedule polling is disabled."""
+    freezer.move_to("2026-10-12T12:00:00-04:00")
     await _setup(hass, config_entry)
     entity_id = _entity_id(hass, "calendar", f"{DOMAIN}_{SERIAL}_schedule_calendar")
-
     state = hass.states.get(entity_id)
-    assert state.state == "on"  # Sunday's overnight setpoint is still in effect
-    assert state.attributes["message"] == "Overnight · 62°F"
-    assert state.attributes["schedule_name"] == "Main Floor"
-
-    response = await hass.services.async_call(
-        "calendar",
-        "get_events",
-        {
-            "entity_id": entity_id,
-            "start_date_time": "2026-10-12T00:00:00-04:00",
-            "end_date_time": "2026-10-13T00:00:00-04:00",
-        },
-        blocking=True,
-        return_response=True,
-    )
-    events = response[entity_id]["events"]
-    assert [(e["summary"], e["start"], e["end"]) for e in events] == [
-        ("Overnight · 62°F", "2026-10-11T21:00:00-04:00", "2026-10-12T19:00:00-04:00"),
-        ("Evenings · 68°F", "2026-10-12T19:00:00-04:00", "2026-10-12T21:00:00-04:00"),
-        ("Overnight · 62°F", "2026-10-12T21:00:00-04:00", "2026-10-13T19:00:00-04:00"),
-    ]
+    assert state is not None
+    assert state.state == "off"
+    mock_client.get_schedule_list.assert_not_awaited()
 
 
-async def test_schedules_fetched_once_per_interval(
+async def test_schedules_never_fetched_by_automatic_polling(
     hass: HomeAssistant, mock_client: AsyncMock, config_entry
 ) -> None:
-    """Device polls don't re-fetch the schedule list every time."""
+    """Initial setup and repeated device polling must not query Envi cloud schedules."""
     await _setup(hass, config_entry)
     coordinator = hass.data[DOMAIN][f"{DOMAIN}_coordinator_{config_entry.entry_id}"]
 
     await coordinator.async_refresh()
     await coordinator.async_refresh()
-    assert mock_client.get_schedule_list.await_count == 1
+    mock_client.get_schedule_list.assert_not_awaited()
+
+async def test_cloud_status_transition_logging(
+    hass: HomeAssistant, mock_client: AsyncMock, config_entry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only actual fresh cloud-status changes generate a transition log."""
+    import logging
+
+    await _setup(hass, config_entry)
+    coordinator = hass.data[DOMAIN][f"{DOMAIN}_coordinator_{config_entry.entry_id}"]
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="custom_components.smart_envi.coordinator"):
+        mock_client.get_device_state.return_value = {
+            **DEVICE_STATE,
+            "device_status": 0,
+            "device_status_res_at": "2026-12-01T06:23:54.400Z",
+        }
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        offline_lines = [
+            r.message for r in caplog.records
+            if "cloud status changed" in r.message
+        ]
+        assert len(offline_lines) == 1
+        assert "online -> offline" in offline_lines[0]
+        assert "2026-12-01T06:23:54.400Z" in offline_lines[0]
+
+        mock_client.get_device_state.return_value = {**DEVICE_STATE, "device_status": 1}
+        await coordinator.async_refresh()
+        recovery_lines = [
+            r.message for r in caplog.records
+            if "cloud status changed" in r.message and "offline -> online" in r.message
+        ]
+        assert len(recovery_lines) == 1
+
+    mock_client.get_schedule_list.assert_not_awaited()
+
