@@ -198,3 +198,22 @@ async def test_options_schedule_viewer(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "schedule_viewed"
     assert config_entry.options == {}
+
+
+async def test_options_schema_description_metadata(
+    hass: HomeAssistant, mock_client: AsyncMock, config_entry
+) -> None:
+    """Options metadata must support HA's mapping-based LLM schema enrichment."""
+    config_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "integration_options"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    for field in result["data_schema"].schema:
+        assert field.description is None or isinstance(field.description, dict)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"scan_interval": 120, "api_timeout": 15}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert config_entry.options == {"scan_interval": 120, "api_timeout": 15}
