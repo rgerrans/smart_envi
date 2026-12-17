@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -44,12 +45,19 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
         self.schedules: dict[int, dict] = {}
         self.last_api_success: dict[str, datetime] = {}
         self.cached_devices: set[str] = set()
+        self._discovery_deadline = 0.0
+        self._poll_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[str, dict]:
+        """Serialize scheduled and explicit device reads."""
+        async with self._poll_lock:
+            return await self._async_poll_devices()
+
+    async def _async_poll_devices(self) -> dict[str, dict]:
         """Fetch data from Envi API.
 
-        This method fetches device IDs first, then fetches data for all devices
-        in parallel. If some devices fail, it keeps cached data for those devices
+        Discover devices at startup and hourly, and read devices sequentially.
+        If some devices fail, it keeps cached data for those devices
         and only updates successful devices. This provides graceful degradation.
 
         Returns:
@@ -60,31 +68,30 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
                 data is available (even from cache)
         """
         try:
-            # Always fetch device IDs first to handle new devices
-            device_ids_raw = await self.client.fetch_all_device_ids()
-            # Ensure all device IDs are strings
-            device_ids = [str(did) for did in device_ids_raw]
-            _LOGGER.debug("Fetched %s device IDs: %s", len(device_ids), device_ids)
-            
-            if not device_ids:
-                # No devices found - keep existing data if available
-                if self.device_data:
-                    self.cached_devices.update(self.device_data)
-                    _LOGGER.warning("No devices found in account, keeping cached data")
-                    return self.device_data
-                raise UpdateFailed("No devices found in Envi account")
-            
-            # Update device_ids list
-            self.device_ids = device_ids
+            # The account list is much less volatile than heater state.
+            device_ids = self.device_ids
+            if not device_ids or monotonic() >= self._discovery_deadline:
+                device_ids_raw = await self.client.fetch_all_device_ids()
+                device_ids = [str(did) for did in device_ids_raw]
+                if not device_ids:
+                    if self.device_data:
+                        self.cached_devices.update(self.device_data)
+                        _LOGGER.warning("No devices found in account, keeping cached data")
+                        return self.device_data
+                    raise UpdateFailed("No devices found in Envi account")
+                self.device_ids = device_ids
+                self._discovery_deadline = monotonic() + 3600
+                _LOGGER.debug("Discovered %s devices", len(device_ids))
 
-            # Fetch data for all devices in parallel using asyncio.gather
+            # Avoid simultaneous cloud read bursts. Keep individual failures isolated.
             device_data = {}
-            tasks = []
+            results = []
             for device_id in device_ids:
-                tasks.append(self._fetch_device_data_safe(device_id))
-            
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            
+                try:
+                    results.append(await self._fetch_device_data_safe(device_id))
+                except Exception as err:
+                    results.append(err)
+
             # Process results and handle failures gracefully
             successful_updates = 0
             failed_devices = []
@@ -151,6 +158,11 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Unexpected error: {err}") from err
 
     async def async_refresh_device(self, device_id: str) -> dict | None:
+        """Serialize a requested read with scheduled reads."""
+        async with self._poll_lock:
+            return await self._async_refresh_device_locked(device_id)
+
+    async def _async_refresh_device_locked(self, device_id: str) -> dict | None:
         """Manually refresh a specific device.
         
         This method fetches fresh data for a single device and updates the
@@ -198,7 +210,7 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
         """Safely fetch device data with error handling and validation.
         
         This method is used by the coordinator to fetch individual device data
-        in parallel. Errors are caught and re-raised so the coordinator can
+        sequentially. Errors are caught and re-raised so the coordinator can
         handle them appropriately (keeping cached data for failed devices).
         
         Args:
