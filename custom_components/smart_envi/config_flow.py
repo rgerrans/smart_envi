@@ -212,7 +212,6 @@ class EnviHeaterOptionsFlowHandler(config_entries.OptionsFlow):
             vol.Required(
                 "scan_interval",
                 default=current_scan_interval,
-                description=" \n\nHow often to check for device updates. Default: 30 seconds. Range: 10-300 seconds. Lower values = more frequent updates but higher API usage. Higher values = less API usage but slower response.",
             ): vol.All(
                 vol.Coerce(int),
                 vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
@@ -220,7 +219,6 @@ class EnviHeaterOptionsFlowHandler(config_entries.OptionsFlow):
             vol.Required(
                 "api_timeout",
                 default=current_api_timeout,
-                description=" \n\nMaximum time to wait for API responses. Default: 15 seconds. Range: 5-60 seconds. Increase for slow internet, decrease for faster failure detection.",
             ): vol.All(
                 vol.Coerce(int),
                 vol.Range(min=MIN_API_TIMEOUT, max=MAX_API_TIMEOUT),

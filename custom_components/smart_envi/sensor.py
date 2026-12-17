@@ -440,7 +440,15 @@ class EnviLastUpdateSensor(EnviSensor):
         """Update last update timestamp."""
         data = self.coordinator.get_device_data(self.device_id)
         if data:
-            # Use device_status_res_at if available, otherwise device_status_req_at
+            # Retain the legacy fallback, but distinguish it from a physical response.
+            last_success = self.coordinator.last_api_success.get(self.device_id)
+            self._attr_extra_state_attributes = {
+                "last_api_success": last_success.isoformat() if last_success else None,
+                "using_cached_data": self.device_id in self.coordinator.cached_devices or not self.coordinator.last_update_success,
+                "physical_response_at": data.get("device_status_res_at"),
+                "cloud_request_at": data.get("device_status_req_at"),
+                "timestamp_source": "physical_response" if data.get("device_status_res_at") else "cloud_request" if data.get("device_status_req_at") else None,
+            }
             last_update = data.get("device_status_res_at") or data.get("device_status_req_at")
             if last_update:
                 # Parse timestamp - must return datetime object for TIMESTAMP device class

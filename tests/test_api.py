@@ -8,7 +8,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import pytest
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.smart_envi.api import EnviApiClient, EnviAuthenticationError
+from custom_components.smart_envi.api import EnviApiClient, EnviApiError, EnviAuthenticationError, EnviDeviceError
 from custom_components.smart_envi.const import BASE_URL, ENDPOINTS
 
 from .conftest import PASSWORD, USERNAME
@@ -38,3 +38,23 @@ async def test_authenticate_reports_server_message(
     assert "Incorrect login credentials" in caplog.text
     assert PASSWORD not in caplog.text
     assert client.token is None
+
+
+@pytest.mark.parametrize("body", [{"status": "success"}, {"data": None}, {"data": {} }])
+async def test_malformed_device_list(hass, aioclient_mock, body):
+    """Malformed discovery must not masquerade as an empty account."""
+    client = EnviApiClient(async_get_clientsession(hass), USERNAME, PASSWORD)
+    client.token = "test-token"
+    aioclient_mock.get(f"{BASE_URL}/{ENDPOINTS['device_list']}", json=body)
+    with pytest.raises(EnviApiError, match="Invalid device list format"):
+        await client.fetch_all_device_ids()
+
+
+@pytest.mark.parametrize("body", [{"status": "success"}, {"data": []}, {"data": {"temperature": 65}}])
+async def test_malformed_device_data(hass, aioclient_mock, body):
+    """Reject invalid device payloads instead of marking them fresh."""
+    client = EnviApiClient(async_get_clientsession(hass), USERNAME, PASSWORD)
+    client.token = "test-token"
+    aioclient_mock.get(f"{BASE_URL}/device/12345", json=body)
+    with pytest.raises(EnviDeviceError):
+        await client.get_device_state("12345")

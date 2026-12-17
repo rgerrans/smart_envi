@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -42,6 +42,8 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
         self.device_data: dict[str, dict] = {}
         self.device_ids: list[str] = []
         self.schedules: dict[int, dict] = {}
+        self.last_api_success: dict[str, datetime] = {}
+        self.cached_devices: set[str] = set()
 
     async def _async_update_data(self) -> dict[str, dict]:
         """Fetch data from Envi API.
@@ -67,6 +69,7 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             if not device_ids:
                 # No devices found - keep existing data if available
                 if self.device_data:
+                    self.cached_devices.update(self.device_data)
                     _LOGGER.warning("No devices found in account, keeping cached data")
                     return self.device_data
                 raise UpdateFailed("No devices found in Envi account")
@@ -99,6 +102,7 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
                     )
                     # Keep previous data if available (graceful degradation)
                     if device_id in self.device_data:
+                        self.cached_devices.add(device_id)
                         device_data[device_id] = self.device_data[device_id]
                         _LOGGER.debug("Using cached data for device %s", device_id)
                     else:
@@ -109,6 +113,8 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
                         )
                 else:
                     # Log only fresh cloud status observations, never cached fallbacks.
+                    self.last_api_success[device_id] = datetime.now(timezone.utc)
+                    self.cached_devices.discard(device_id)
                     self._log_cloud_status(device_id, result)
                     device_data[device_id] = result
                     successful_updates += 1
@@ -163,9 +169,12 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             
             # Validate data
             if not data or not isinstance(data, dict):
+                self.cached_devices.add(device_id_str)
                 _LOGGER.warning("Invalid data received for device %s", device_id_str)
                 return None
             
+            self.last_api_success[device_id_str] = datetime.now(timezone.utc)
+            self.cached_devices.discard(device_id_str)
             self._log_cloud_status(device_id_str, data)
             self.device_data[device_id_str] = data
             # Notify listeners that this device's data changed
@@ -173,12 +182,15 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Successfully refreshed device %s", device_id_str)
             return data
         except EnviAuthenticationError as err:
+            self.cached_devices.add(device_id_str)
             _LOGGER.error("Authentication failed while refreshing device %s: %s", device_id_str, err)
             return None
         except EnviApiError as err:
+            self.cached_devices.add(device_id_str)
             _LOGGER.error("API error refreshing device %s: %s", device_id_str, err)
             return None
         except Exception as err:
+            self.cached_devices.add(device_id_str)
             _LOGGER.error("Unexpected error refreshing device %s: %s", device_id_str, err, exc_info=True)
             return None
 

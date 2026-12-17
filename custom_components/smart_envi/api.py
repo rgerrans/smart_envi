@@ -330,11 +330,10 @@ class EnviApiClient:
     async def fetch_all_device_ids(self) -> list[str]:
         """Fetch all device IDs with validation."""
         data = await self._request("GET", ENDPOINTS["device_list"])
-        device_list = data.get("data", [])
+        device_list = data.get("data")
         
         if not isinstance(device_list, list):
-            _LOGGER.error("Invalid device list format: expected list, got %s", type(device_list).__name__)
-            return []
+            raise EnviApiError(f"Invalid device list format: expected list, got {type(device_list).__name__}")
         
         device_ids = []
         for device in device_list:
@@ -354,15 +353,14 @@ class EnviApiClient:
         device_id = self._validate_device_id(device_id)
         endpoint = ENDPOINTS["device_get"].format(device_id=device_id)
         data = await self._request("GET", endpoint)
-        device_data = data.get("data", {})
+        device_data = data.get("data")
         
         if not isinstance(device_data, dict):
-            _LOGGER.error("Invalid device data format for device %s: expected dict, got %s", device_id, type(device_data).__name__)
-            return {}
+            raise EnviDeviceError(f"Invalid device data format for device {device_id}: expected dict, got {type(device_data).__name__}")
         
         # Validate required fields
         if "id" not in device_data and "serial_no" not in device_data:
-            _LOGGER.warning("Device data missing identifier fields: %s", list(device_data.keys()))
+            raise EnviDeviceError(f"Device {device_id} data missing identifier fields")
         
         return device_data
 
