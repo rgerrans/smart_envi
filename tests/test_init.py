@@ -227,7 +227,10 @@ async def test_refresh_all_only_refreshes_real_entries(
     await hass.services.async_call(DOMAIN, "refresh_all", blocking=True)
     await hass.async_block_till_done()
 
-    mock_client.get_device_state.assert_called_once_with(DEVICE_ID)
+    # refresh_all uses the coordinator scan, not the single-device command path.
+    mock_client.get_device_state.assert_awaited_once_with(
+        DEVICE_ID, retry_transient=False
+    )
     assert "Failed to refresh heaters" not in caplog.text
 
 
