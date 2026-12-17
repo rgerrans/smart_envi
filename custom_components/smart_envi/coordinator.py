@@ -47,9 +47,10 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
         self.cached_devices: set[str] = set()
         self._discovery_deadline = 0.0
         self._poll_lock = asyncio.Lock()
+        self._read_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[str, dict]:
-        """Serialize scheduled and explicit device reads."""
+        """Prevent overlapping scheduled scans."""
         async with self._poll_lock:
             return await self._async_poll_devices()
 
@@ -71,7 +72,10 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             # The account list is much less volatile than heater state.
             device_ids = self.device_ids
             if not device_ids or monotonic() >= self._discovery_deadline:
-                device_ids_raw = await self.client.fetch_all_device_ids()
+                async with self._read_lock:
+                    device_ids_raw = await self.client.fetch_all_device_ids(
+                        retry_transient=not bool(device_ids)
+                    )
                 device_ids = [str(did) for did in device_ids_raw]
                 if not device_ids:
                     if self.device_data:
@@ -83,49 +87,30 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
                 self._discovery_deadline = monotonic() + 3600
                 _LOGGER.debug("Discovered %s devices", len(device_ids))
 
-            # Avoid simultaneous cloud read bursts. Keep individual failures isolated.
-            device_data = {}
-            results = []
-            for device_id in device_ids:
-                try:
-                    results.append(await self._fetch_device_data_safe(device_id))
-                except Exception as err:
-                    results.append(err)
-
-            # Process results and handle failures gracefully
+            # Yield the read lock between heaters so a requested refresh need not
+            # wait behind an entire scan. Commit each result under that lock:
+            # a later explicit read cannot be overwritten by an older snapshot.
             successful_updates = 0
             failed_devices = []
-            for i, device_id in enumerate(device_ids):
-                result = results[i]
-                if isinstance(result, Exception):
-                    exc_type = type(result).__name__
-                    exc_msg = str(result)
-                    failed_devices.append((device_id, exc_type, exc_msg))
-                    _LOGGER.warning(
-                        "Error fetching device %s: %s: %s. Keeping cached data if available.",
-                        device_id,
-                        exc_type,
-                        exc_msg,
-                    )
-                    # Keep previous data if available (graceful degradation)
-                    if device_id in self.device_data:
-                        self.cached_devices.add(device_id)
-                        device_data[device_id] = self.device_data[device_id]
-                        _LOGGER.debug("Using cached data for device %s", device_id)
-                    else:
-                        _LOGGER.error(
-                            "Device %s failed and no cached data available. "
-                            "Device will appear unavailable.",
-                            device_id,
+            for device_id in device_ids:
+                async with self._read_lock:
+                    try:
+                        result = await self._fetch_device_data_safe(device_id)
+                    except Exception as err:
+                        failed_devices.append((device_id, type(err).__name__, str(err)))
+                        _LOGGER.warning(
+                            "Error fetching device %s: %s. Keeping cached data if available.",
+                            device_id, err,
                         )
-                else:
-                    # Log only fresh cloud status observations, never cached fallbacks.
-                    self.last_api_success[device_id] = datetime.now(timezone.utc)
-                    self.cached_devices.discard(device_id)
-                    self._log_cloud_status(device_id, result)
-                    device_data[device_id] = result
-                    successful_updates += 1
-            
+                        if device_id in self.device_data:
+                            self.cached_devices.add(device_id)
+                    else:
+                        self.last_api_success[device_id] = datetime.now(timezone.utc)
+                        self.cached_devices.discard(device_id)
+                        self._log_cloud_status(device_id, result)
+                        self.device_data[device_id] = result
+                        successful_updates += 1
+
             # Log summary
             if failed_devices:
                 _LOGGER.warning(
@@ -136,8 +121,18 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.debug("Successfully updated all %s devices", successful_updates)
 
-            # Store the data
-            self.device_data = device_data
+            # Prune devices removed from discovery, without replacing fresher reads.
+            async with self._read_lock:
+                device_data = {
+                    did: self.device_data[did] for did in device_ids
+                    if did in self.device_data
+                }
+                self.device_data = device_data
+                self.cached_devices.intersection_update(device_data)
+                self.last_api_success = {
+                    did: timestamp for did, timestamp in self.last_api_success.items()
+                    if did in device_data
+                }
 
             # Only fail if we have no data at all (not even cached)
             if not device_data:
@@ -159,7 +154,7 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def async_refresh_device(self, device_id: str) -> dict | None:
         """Serialize a requested read with scheduled reads."""
-        async with self._poll_lock:
+        async with self._read_lock:
             return await self._async_refresh_device_locked(device_id)
 
     async def _async_refresh_device_locked(self, device_id: str) -> dict | None:
@@ -226,7 +221,9 @@ class EnviDataUpdateCoordinator(DataUpdateCoordinator):
         """
         device_id_str = str(device_id)
         try:
-            data = await self.client.get_device_state(device_id_str)
+            # A background read gets one attempt for transient network/server
+            # errors. The next poll will retry; explicit reads retain retries.
+            data = await self.client.get_device_state(device_id_str, retry_transient=False)
             
             # Validate we got meaningful data
             if not data or not isinstance(data, dict):

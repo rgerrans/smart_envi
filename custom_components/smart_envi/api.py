@@ -184,7 +184,7 @@ class EnviApiClient:
             if "data" not in data:
                 _LOGGER.warning("Device response missing 'data' key: %s", data.keys())
 
-    async def _request(self, method: str, endpoint: str, **kwargs) -> dict:
+    async def _request(self, method: str, endpoint: str, *, retry_transient: bool = True, **kwargs) -> dict:
         """Internal request with automatic token refresh, retry logic, and error handling.
         
         Implements:
@@ -248,7 +248,7 @@ class EnviApiClient:
                     
                     # Handle server errors (retryable)
                     if resp.status in RETRYABLE_STATUS_CODES:
-                        if attempt < MAX_RETRIES:
+                        if retry_transient and attempt < MAX_RETRIES:
                             delay = min(INITIAL_RETRY_DELAY * (2 ** attempt), MAX_RETRY_DELAY)
                             _LOGGER.warning(
                                 "Server error %s. Retrying after %s seconds (attempt %s/%s)",
@@ -286,7 +286,7 @@ class EnviApiClient:
                     
             except RETRYABLE_EXCEPTIONS as err:
                 last_exception = err
-                if attempt < MAX_RETRIES:
+                if retry_transient and attempt < MAX_RETRIES:
                     delay = min(INITIAL_RETRY_DELAY * (2 ** attempt), MAX_RETRY_DELAY)
                     _LOGGER.warning(
                         "Network error during API request: %s. Retrying after %s seconds (attempt %s/%s)",
@@ -327,9 +327,9 @@ class EnviApiClient:
             raise EnviDeviceError("Device ID cannot be empty")
         return device_id
 
-    async def fetch_all_device_ids(self) -> list[str]:
+    async def fetch_all_device_ids(self, *, retry_transient: bool = True) -> list[str]:
         """Fetch all device IDs with validation."""
-        data = await self._request("GET", ENDPOINTS["device_list"])
+        data = await self._request("GET", ENDPOINTS["device_list"], retry_transient=retry_transient)
         device_list = data.get("data")
         
         if not isinstance(device_list, list):
@@ -348,11 +348,11 @@ class EnviApiClient:
         
         return device_ids
 
-    async def get_device_state(self, device_id: str) -> dict:
+    async def get_device_state(self, device_id: str, *, retry_transient: bool = True) -> dict:
         """Get device state with validation."""
         device_id = self._validate_device_id(device_id)
         endpoint = ENDPOINTS["device_get"].format(device_id=device_id)
-        data = await self._request("GET", endpoint)
+        data = await self._request("GET", endpoint, retry_transient=retry_transient)
         device_data = data.get("data")
         
         if not isinstance(device_data, dict):

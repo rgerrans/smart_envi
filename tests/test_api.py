@@ -58,3 +58,21 @@ async def test_malformed_device_data(hass, aioclient_mock, body):
     aioclient_mock.get(f"{BASE_URL}/device/12345", json=body)
     with pytest.raises(EnviDeviceError):
         await client.get_device_state("12345")
+
+
+async def test_background_read_does_not_retry_server_error(hass, aioclient_mock):
+    client = EnviApiClient(async_get_clientsession(hass), USERNAME, PASSWORD)
+    client.token = "test-token"
+    aioclient_mock.get(f"{BASE_URL}/device/12345", status=502)
+    with pytest.raises(EnviApiError):
+        await client.get_device_state("12345", retry_transient=False)
+    assert aioclient_mock.call_count == 1
+
+
+async def test_background_read_still_honors_rate_limit(hass, aioclient_mock):
+    client = EnviApiClient(async_get_clientsession(hass), USERNAME, PASSWORD)
+    client.token = "test-token"
+    aioclient_mock.get(f"{BASE_URL}/device/12345", status=429, headers={"Retry-After": "0"})
+    with pytest.raises(EnviApiError, match="Rate limited"):
+        await client.get_device_state("12345", retry_transient=False)
+    assert aioclient_mock.call_count == 4
