@@ -12,7 +12,7 @@ from custom_components.smart_envi import async_remove_config_entry_device
 from custom_components.smart_envi.api import EnviAuthenticationError
 from custom_components.smart_envi.const import DOMAIN
 
-from .conftest import DEVICE_ID, SERIAL
+from .conftest import DEVICE_ID, DEVICE_STATE, SERIAL
 
 
 async def test_setup_creates_entities(
@@ -227,5 +227,28 @@ async def test_refresh_all_only_refreshes_real_entries(
     await hass.services.async_call(DOMAIN, "refresh_all", blocking=True)
     await hass.async_block_till_done()
 
-    mock_client.get_device_state.assert_called_once_with(DEVICE_ID)
+    # refresh_all uses the coordinator scan, not the single-device command path.
+    mock_client.get_device_state.assert_awaited_once_with(
+        DEVICE_ID, retry_transient=False
+    )
     assert "Failed to refresh heaters" not in caplog.text
+
+
+async def test_reload_rebinds_changed_cloud_id(hass, mock_client, config_entry):
+    """A reload preserves the entity ID when the cloud ID changes."""
+    from custom_components.smart_envi.services import _get_device_id_from_entity
+
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id("climate", DOMAIN, f"{DOMAIN}_{SERIAL}")
+    assert entity_id is not None
+    assert _get_device_id_from_entity(hass, entity_id) == DEVICE_ID
+    mock_client.fetch_all_device_ids.return_value = ["67890"]
+    mock_client.get_device_state.return_value = {**DEVICE_STATE, "id": 67890}
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("climate", DOMAIN, f"{DOMAIN}_{SERIAL}") == entity_id
+    assert _get_device_id_from_entity(hass, entity_id) == "67890"
+    assert hass.states.get(entity_id).state == "heat"
